@@ -312,8 +312,29 @@ const testLoadAutoInvalidates = async () => {
     const body = m && m[1];
     check('lightbox fade-out starts at opacity 1', /from\s*\{\s*opacity:\s*1\s*;?\s*\}/.test(body || ''), String(body).trim());
     check('lightbox fade-out ends at opacity 0', /to\s*\{\s*opacity:\s*0\s*;?\s*\}/.test(body || ''), String(body).trim());
-    check('lightbox releases MinaUI modal lock before removing is-open',
-        /if \(window\.MinaUI\) MinaUI\.close\(lightbox\);\s*lightbox\.classList\.remove\('is-closing', 'open', 'is-open'\)/.test(html));
+    // Exercise the page's finalizer rather than matching one literal list of classes.
+    const source = html.match(/function finishLightboxClose\(\)\s*\{[\s\S]*?^\}/m);
+    const flags = new Set(['is-closing', 'open', 'is-open', 'is-loaded', 'is-loading', 'is-error']);
+    const attributes = new Map([['aria-busy', 'true']]);
+    const image = { hidden: false, removeAttribute(key) { delete this[key]; }, src: 'fixture.png' };
+    let sawOpen = false;
+    let focusRestored = false;
+    const modal = {
+        hidden: false, classList: { remove(...names) { for (const name of names) flags.delete(name); } },
+        removeAttribute(key) { attributes.delete(key); }, setAttribute(key, val) { attributes.set(key, val); }
+    };
+    const ui = { close(el) { sawOpen = el === modal && flags.has('is-open'); } };
+    const loader = { hidden: false };
+    const status = { textContent: 'loading' };
+    const context = { window: { clearTimeout() {}, MinaUI: ui }, MinaUI: ui, lightbox: modal,
+        lightboxImg: image, lightboxLoader: loader, lightboxStatus: status, lightboxCloseTimer: 1,
+        lightboxTrigger: { isConnected: true, focus() { focusRestored = true; } } };
+    if (source) vm.runInNewContext(source[0] + '\nfinishLightboxClose();', context);
+    check('lightbox releases MinaUI modal lock while still open', sawOpen);
+    check('lightbox closes, clears old loading state and restores focus',
+        sawOpen && !flags.size && modal.hidden && image.hidden && !('src' in image) &&
+        !attributes.has('aria-busy') && attributes.get('aria-hidden') === 'true' &&
+        loader.hidden && status.textContent === '' && focusRestored);
     check('reopening an open lightbox does not add a second modal lock',
         /const wasOpen = !lightbox\.hidden[\s\S]*?if \(!wasOpen\) lightbox\.classList\.remove\('is-open'\)/.test(html));
 }
@@ -337,8 +358,15 @@ const testLoadAutoInvalidates = async () => {
     check('renderCollage passes document-space rect (scrollX in docLeft)',
         /rect\.left \+ window\.scrollX/.test(html) && /rect\.top \+ window\.scrollY/.test(html));
     check('imgPending is a Map (not a Set)', /imgPending = new Map\(\)/.test(sceneCode));
-    check('filter bar clears the fixed profile card on desktop and mobile',
-        /--filter-sticky-top:\s*200px/.test(html) && /@media \(max-width: 640px\)[\s\S]*?--filter-sticky-top:\s*336px/.test(html));
+    // The profile and gallery controls now stick within separate containers, not at
+    // hard-coded desktop/mobile offsets. Guard both containment and sticky styling.
+    check('hero profile leaves before the separately sticky gallery controls',
+        /<div class="hero-hint">\s*<aside\b[^>]*\bid="profileCard"/.test(html) &&
+        /<\/aside>[\s\S]*?<\/div>\s*<!-- Photos -->\s*<div class="photos-area">[\s\S]*?<div class="photos-controls">\s*<div\b[^>]*\bid="filterBar"/.test(html) &&
+        ['.profile-card', '.photos-controls'].every(selector => {
+            const block = html.split('\n' + selector + ' {')[1]?.split('}')[0] || '';
+            return /position:\s*sticky\b/.test(block) && /top:\s*var\(--profile-sticky-top\)/.test(block);
+        }));
     check('diamond hover keeps the existing image scale effect',
         /diamond-item\.is-hovered img[\s\S]*?scale\(1\.08\)/.test(html));
     check('pointer fallback updates a single hovered diamond',
